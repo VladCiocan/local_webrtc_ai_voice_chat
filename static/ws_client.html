@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Voice Agent WS</title>
+</head>
+<body>
+<div>
+  <button id="start">Start</button>
+</div>
+<pre id="log"></pre>
+<script>
+let ws = null
+let audioCtx = null
+let micStream = null
+let workletNode = null
+
+function log(msg) {
+  const el = document.getElementById("log")
+  el.textContent += msg + "\n"
+  el.scrollTop = el.scrollHeight
+}
+
+async function start() {
+  if (ws) return
+
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws")
+  ws.binaryType = "arraybuffer"
+
+  ws.onopen = async () => {
+    log("WS deschis")
+
+    audioCtx = new AudioContext({sampleRate: 48000})
+    await audioCtx.audioWorklet.addModule("/processor.js")
+
+    micStream = await navigator.mediaDevices.getUserMedia({audio: true})
+    const source = audioCtx.createMediaStreamSource(micStream)
+
+    workletNode = new AudioWorkletNode(audioCtx, "pcm-processor")
+    workletNode.port.onmessage = (event) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return
+      const float32 = event.data
+      const buffer = float32.buffer
+      ws.send(buffer)
+    }
+
+    const sr = audioCtx.sampleRate
+    ws.send(JSON.stringify({type: "config", sampleRate: sr}))
+
+    source.connect(workletNode).connect(audioCtx.destination)
+  }
+
+  ws.onmessage = async ev => {
+    if (typeof ev.data === "string") {
+      try {
+        const msg = JSON.parse(ev.data)
+        if (msg.type === "status") {
+          log("[STATUS] " + msg.text)
+        } else if (msg.type === "transcript") {
+          log("[STT] " + msg.text)
+        } else if (msg.type === "llm") {
+          log("[LLM] " + msg.text)
+        } else {
+          log("[TEXT] " + ev.data)
+        }
+      } catch {
+        log("[RAW] " + ev.data)
+      }
+    } else if (ev.data instanceof ArrayBuffer) {
+      if (!audioCtx) return
+      const int16 = new Int16Array(ev.data)
+      const float32 = new Float32Array(int16.length)
+      for (let i = 0; i < int16.length; i++) float32[i] = int16[i] / 32767
+      const sampleRate = 22050
+      const buffer = audioCtx.createBuffer(1, float32.length, sampleRate)
+      buffer.getChannelData(0).set(float32)
+      const src = audioCtx.createBufferSource()
+      src.buffer = buffer
+      src.connect(audioCtx.destination)
+      src.start()
+    }
+  }
+
+  ws.onclose = () => {
+    log("WS închis")
+    ws = null
+    if (micStream) {
+      micStream.getTracks().forEach(t => t.stop())
+      micStream = null
+    }
+  }
+
+  ws.onerror = e => log("WS error: " + e)
+}
+
+document.getElementById("start").onclick = start
+</script>
+</body>
+</html>
