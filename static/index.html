@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>WebRTC Voice Chat</title>
+<style>
+body { font-family: Arial, sans-serif; background:#111; color:#eee; padding:20px; }
+button { padding:10px 20px; font-size:16px; margin-bottom:10px; }
+#log { white-space:pre-line; background:#000; color:#0040ff; padding:10px; height:200px; overflow-y:auto; font-size:12px; }
+</style>
+</head>
+<body>
+<button id="start">Start</button>
+<audio id="remoteAudio" autoplay></audio>
+<pre id="log"></pre>
+<script>
+let pc = null;
+let logEl = document.getElementById("log");
+let btn = document.getElementById("start");
+let remoteAudio = document.getElementById("remoteAudio");
+
+function log(msg) {
+    logEl.textContent += msg + "\n";
+    logEl.scrollTop = logEl.scrollHeight;
+}
+
+async function start() {
+    if (pc) return;
+
+    pc = new RTCPeerConnection({
+        iceServers: [{ urls: "stun:stun.callromania.ro:3478" }],
+        gatherPolicy: "all",  // Chrome hidden API but works
+        iceCandidatePoolSize: 0
+    });
+
+    pc.onicegatheringstatechange = () => log("iceGatheringState: " + pc.iceGatheringState);
+    pc.oniceconnectionstatechange = () => log("iceConnectionState: " + pc.iceConnectionState);
+    pc.onconnectionstatechange = () => log("connectionState: " + pc.connectionState);
+
+    pc.ontrack = (event) => {
+        log("Remote track received: " + event.track.kind);
+        if (event.track.kind === "audio") {
+            remoteAudio.srcObject = event.streams[0];
+        }
+    };
+    pc.addTransceiver("audio", { direction: "sendrecv" });
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+            channelCount: 1,
+            sampleRate: 48000,
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false
+        }
+    });
+
+    const audioTrack = stream.getAudioTracks()[0];
+    const sender = pc.addTrack(audioTrack, stream);
+    const params = sender.getParameters();
+    if (!params.encodings) {
+        params.encodings = [{}];
+    }
+    if (!params.encodings[0]) {
+        params.encodings[0] = {};
+    }
+    params.encodings[0].maxBitrate = 128000;
+    await sender.setParameters(params);
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+
+    pc.onicecandidate = async (event) => {
+        if (event.candidate) return;
+        const sdp = pc.localDescription;
+        const resp = await fetch("/offer", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sdp: sdp.sdp, type: sdp.type })
+        });
+        const data = await resp.json();
+        await pc.setRemoteDescription(new RTCSessionDescription(data));
+        log("Answer set");
+    };
+}
+
+btn.onclick = start;
+</script>
+</body>
+</html>
